@@ -1,0 +1,4 @@
+# Claude Code staging copies (worktrees, baseline, venv) - duplicates of the real code
+.claude/
+# graphify's own output
+graphify-out/

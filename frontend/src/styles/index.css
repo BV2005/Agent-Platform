@@ -1,0 +1,195 @@
+@import "@fontsource-variable/instrument-sans";
+@import "@fontsource-variable/instrument-sans/wdth.css";
+@import "@fontsource/fragment-mono";
+@import "tailwindcss";
+
+/* "Bench" design tokens. Light is primary; the dark theme mirrors the same roles.
+   Stone canvas, white paper for things you write on (prompt bubbles, the composer, panels),
+   ink text, and one accent - verdigris - reserved for what is live: send, running, focus.
+   Components use the semantic names (bg, surface, line, fg, accent, st-*), never raw hex. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  /* Code and raw model output only - never labels. */
+  --font-mono: "Fragment Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-code: var(--code);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+
+  --color-st-created: var(--st-created);
+  --color-st-running: var(--st-running);
+  --color-st-completed: var(--st-completed);
+  --color-st-failed: var(--st-failed);
+  --color-st-cancelled: var(--st-cancelled);
+  --color-st-pending: var(--st-pending);
+
+  /* Radius follows hierarchy: controls < panels < message bubbles and the composer. */
+  --radius-sm: 7px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+
+  --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+  --animate-turn-in: turn-in 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  @keyframes turn-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+:root {
+  --bg: #f3f4f1;          /* stone */
+  --surface: #ffffff;     /* paper */
+  --raised: #e9ebe7;
+  --code: #f7f8f6;
+  --line: #dce0db;        /* rule */
+  --line-strong: #c6ccc6;
+  --fg: #1e2522;          /* ink */
+  --fg-2: #5d6762;        /* slate */
+  --fg-3: #858f89;
+  --accent: #17806d;      /* verdigris */
+  --accent-fg: #ffffff;
+  --accent-soft: rgb(23 128 109 / 0.11);
+  --st-created: #858f89;
+  --st-running: #17806d;
+  --st-completed: #1e2522; /* finished reads as ink: verdigris always means "live" */
+  --st-failed: #b42335;
+  --st-cancelled: #858f89;
+  --st-pending: #8a6a12;
+  --shadow-composer: 0 1px 0 rgb(30 37 34 / 0.04), 0 8px 28px -12px rgb(30 37 34 / 0.18);
+}
+
+.dark {
+  --bg: #141a18;
+  --surface: #1c2321;
+  --raised: #242c29;
+  --code: #181e1c;
+  --line: #2c3531;
+  --line-strong: #3a4540;
+  --fg: #e4eae6;
+  --fg-2: #9aa59f;
+  --fg-3: #737e78;
+  --accent: #3dbfa6;
+  --accent-fg: #0f1513;
+  --accent-soft: rgb(61 191 166 / 0.13);
+  --st-created: #9aa59f;
+  --st-running: #3dbfa6;
+  --st-completed: #e4eae6;
+  --st-failed: #f0697a;
+  --st-cancelled: #737e78;
+  --st-pending: #d9b14a;
+  --shadow-composer: 0 1px 0 rgb(0 0 0 / 0.2), 0 10px 30px -12px rgb(0 0 0 / 0.55);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg font-sans text-[14px] leading-normal text-fg antialiased;
+  }
+  ::selection {
+    background: var(--accent-soft);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  input,
+  textarea,
+  select {
+    color-scheme: inherit;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  /* Model answers rendered from Markdown. Reading text: 16/1.65, about 68 characters a line. */
+  .prose-answer {
+    font-size: 16px;
+    line-height: 1.65;
+    color: var(--fg);
+    overflow-wrap: anywhere;
+  }
+  .prose-answer > :first-child { margin-top: 0; }
+  .prose-answer > :last-child { margin-bottom: 0; }
+  .prose-answer p,
+  .prose-answer ul,
+  .prose-answer ol,
+  .prose-answer blockquote,
+  .prose-answer table,
+  .prose-answer pre { margin: 0 0 0.9em; }
+  .prose-answer h1,
+  .prose-answer h2,
+  .prose-answer h3,
+  .prose-answer h4 {
+    margin: 1.4em 0 0.5em;
+    font-weight: 600;
+    line-height: 1.3;
+    font-stretch: 92%;
+  }
+  .prose-answer h1 { font-size: 1.45em; }
+  .prose-answer h2 { font-size: 1.25em; }
+  .prose-answer h3 { font-size: 1.1em; }
+  .prose-answer h4 { font-size: 1em; }
+  .prose-answer ul { list-style: disc; padding-left: 1.4em; }
+  .prose-answer ol { list-style: decimal; padding-left: 1.5em; }
+  .prose-answer li { margin: 0.25em 0; }
+  .prose-answer li > p { margin: 0; }
+  .prose-answer li::marker { color: var(--fg-3); }
+  .prose-answer a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+  .prose-answer strong { font-weight: 600; }
+  .prose-answer blockquote {
+    border-left: 3px solid var(--line-strong);
+    padding-left: 1em;
+    color: var(--fg-2);
+  }
+  .prose-answer hr { margin: 1.6em 0; border: 0; border-top: 1px solid var(--line); }
+  .prose-answer :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    padding: 0.12em 0.38em;
+    border-radius: 5px;
+    background: var(--raised);
+  }
+  .prose-answer table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-size: 0.92em;
+  }
+  .prose-answer th,
+  .prose-answer td {
+    border: 1px solid var(--line);
+    padding: 0.4em 0.75em;
+    text-align: left;
+  }
+  .prose-answer th { background: var(--raised); font-weight: 600; }
+}

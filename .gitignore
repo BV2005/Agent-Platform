@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local tooling and generated output - never commit or ship
+.claude/
+graphify-out/
+
+# Environment files (keep only the template) and archives of the project
+.env.*
+!.env.example
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar

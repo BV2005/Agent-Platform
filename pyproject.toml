@@ -1,0 +1,22 @@
+[project]
+name = "agent-platform"
+version = "0.1.0"
+description = "AGENT_PLATFORM - Phase 2: agents, tasks and LLM executions"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+filterwarnings = ["ignore::DeprecationWarning:argon2.*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]
+ignore = ["B008"]  # Depends()/Query() in argument defaults is idiomatic FastAPI
