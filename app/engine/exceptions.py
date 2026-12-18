@@ -60,16 +60,9 @@ class ProviderCredentialUnavailableError(EngineConfigurationError):
         self.provider_name = provider_name
         self.credential = credential
         if provider_name == "openai":
-            if credential == "chatgpt":
-                message = (
-                    "Sign in with ChatGPT is turned off on this server (TOKEN_ENCRYPTION_KEY is "
-                    "not set). Set it, or choose API key in Settings."
-                )
-            else:
-                message = (
-                    "No OpenAI API key is set on this server. Set OPENAI_API_KEY, or choose "
-                    "ChatGPT sign-in in Settings."
-                )
+            message = (
+                "Connecting OpenAI is turned off on this server: TOKEN_ENCRYPTION_KEY is not set."
+            )
         elif credential == "console":
             message = (
                 "The Anthropic Console sign-in is not set up on this server. Run "
@@ -83,14 +76,25 @@ class ProviderCredentialUnavailableError(EngineConfigurationError):
         super().__init__(message)
 
 
+class ProviderNotConnectedError(EngineConfigurationError):
+    """The user has not connected the provider (no API key saved and no sign-in)."""
+
+    def __init__(self, provider_name: str = "openai") -> None:
+        self.provider_name = provider_name
+        super().__init__(
+            "Connect OpenAI on the Models page (with your API key or ChatGPT sign-in) to run "
+            "this agent."
+        )
+
+
 class ChatGPTSignInRequiredError(EngineConfigurationError):
-    """The user chose ChatGPT sign-in but has no usable connection (never signed in, signed
+    """The user connected OpenAI with ChatGPT sign-in but has no usable connection (signed
     out, or the sign-in expired or was revoked)."""
 
     def __init__(self, message: str | None = None) -> None:
         super().__init__(
             message
-            or "Sign in with ChatGPT in Settings to run OpenAI models on your ChatGPT plan."
+            or "Reconnect OpenAI on the Models page: your ChatGPT sign-in is no longer valid."
         )
 
 

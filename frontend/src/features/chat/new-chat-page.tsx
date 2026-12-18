@@ -11,7 +11,7 @@ import { useAllAgents } from "@/features/agents/api";
 import { lastAgent, rememberAgent, useStartChat } from "@/features/chat/api";
 import { AgentPicker } from "@/features/chat/agent-picker";
 import type { ChatLocationState } from "@/features/chat/chat-page";
-import { ChatGPTPlanNote } from "@/features/chatgpt/plan-note";
+import { ChatGPTPlanNote } from "@/features/providers/plan-note";
 import { Composer } from "@/features/chat/composer";
 import { findModel, useModels } from "@/features/models/api";
 import { useAuth } from "@/lib/auth/auth-context";

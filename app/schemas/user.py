@@ -19,8 +19,8 @@ class UserRead(BaseModel):
     )
     openai_auth: OpenAIAuth = Field(
         description=(
-            "Which credential runs your OpenAI requests: api_key (the server's key) or chatgpt "
-            "(your own ChatGPT plan, through Sign in with ChatGPT)."
+            "How you connected OpenAI (see /providers): api_key (your own key) or chatgpt (your "
+            "ChatGPT plan). Read-only here."
         )
     )
     created_at: datetime
@@ -33,13 +33,12 @@ class UserUpdate(BaseModel):
     email: Email | None = None
     full_name: FullName | None = None
     anthropic_auth: AnthropicAuth | None = None
-    openai_auth: OpenAIAuth | None = None
 
     @model_validator(mode="after")
     def _email_cannot_be_null(self) -> UserUpdate:
         if "email" in self.model_fields_set and self.email is None:
             raise ValueError("email cannot be null.")
-        for field in ("anthropic_auth", "openai_auth"):
+        for field in ("anthropic_auth",):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null.")
         return self

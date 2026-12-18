@@ -35,7 +35,6 @@ class Settings(BaseSettings):
     db_echo: bool = False
 
     # --- model providers --------------------------------------------------
-    openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     # Anthropic Console sign-in: the `ant auth login` profile used when a user chooses
     # "Console sign-in". Available only if that profile exists on the server; empty disables it.

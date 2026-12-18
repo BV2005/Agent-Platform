@@ -30,7 +30,9 @@ from app.db.base import utcnow
 from app.engine.exceptions import (
     ChatGPTSignInRequiredError,
     ChatGPTUsageLimitError,
+    ProviderAuthenticationError,
     ProviderCredentialUnavailableError,
+    ProviderNotConnectedError,
     ProviderResponseError,
     UnsupportedParameterError,
 )
@@ -116,7 +118,7 @@ class FakeOpenAI:
             )
         if url == oauth.MODELS_URL:
             self.models_auth.append(request.headers["Authorization"])
-            return httpx.Response(200, json={"data": self.models})
+            return httpx.Response(200, json={"models": self.models})  # the real shape
         return httpx.Response(404)
 
 
@@ -132,7 +134,11 @@ def oauth_client(fake_openai: FakeOpenAI) -> ChatGPTOAuthClient:
 
 @pytest.fixture
 def cipher() -> TokenCipher:
-    return TokenCipher(Fernet.generate_key().decode())
+    """The test app's own key (TOKEN_ENCRYPTION_KEY in conftest), so values stored here
+    decrypt through the routes."""
+    from app.core.token_crypto import get_token_cipher
+
+    return get_token_cipher()
 
 
 def _free_port() -> int:
@@ -283,9 +289,12 @@ async def test_id_token_is_verified_against_openais_keys(oauth_client):
         await oauth_client.verify_id_token(forged, client_id=CLIENT_ID, nonce="n1")
 
 
-async def test_model_list_keeps_only_listed_models(oauth_client, fake_openai):
+async def test_model_list_keeps_every_model_including_hidden_ones(oauth_client, fake_openai):
     models = await oauth_client.list_models("access-9")
-    assert [(m.slug, m.display_name) for m in models] == [("gpt-6.1-sol", "GPT-6.1 Sol")]
+    assert [(m.slug, m.display_name) for m in models] == [
+        ("gpt-6.1-sol", "GPT-6.1 Sol"),
+        ("gpt-hidden", "Hidden"),
+    ]
     assert fake_openai.models_auth == ["Bearer access-9"]
 
 
@@ -483,6 +492,12 @@ class _FakeClient:
     async def close(self) -> None:
         self.closed = True
 
+    async def __aenter__(self) -> _FakeClient:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.close()
+
 
 def _done(status: str = "completed", text: str = "Hello!", reason: str | None = None) -> Any:
     response = SimpleNamespace(
@@ -518,7 +533,7 @@ def _chatgpt_request(**overrides: Any) -> ModelRequest:
 
 
 async def test_chatgpt_requests_stream_unstored_with_the_users_token(fake_sdk):
-    adapter = OpenAIAdapter(chatgpt=True)
+    adapter = OpenAIAdapter()
     response = await adapter.generate_response(_chatgpt_request())
     client = fake_sdk.instances[-1]
     assert client.options["api_key"] == "tok-user-1" and client.closed
@@ -533,7 +548,7 @@ async def test_chatgpt_requests_stream_unstored_with_the_users_token(fake_sdk):
 
 
 async def test_chatgpt_failures_and_incomplete_streams_are_not_successes(fake_sdk):
-    adapter = OpenAIAdapter(chatgpt=True)
+    adapter = OpenAIAdapter()
     failed = SimpleNamespace(
         type="response.failed",
         response=SimpleNamespace(
@@ -554,14 +569,42 @@ async def test_chatgpt_failures_and_incomplete_streams_are_not_successes(fake_sd
     assert response.stop_reason == "max_tokens"
 
 
-async def test_chatgpt_needs_a_token_and_the_server_feature(fake_sdk):
+async def test_openai_runs_need_the_users_token_or_key(fake_sdk):
     with pytest.raises(ChatGPTSignInRequiredError):
-        await OpenAIAdapter(chatgpt=True).generate_response(_chatgpt_request(access_token=None))
-    with pytest.raises(ProviderCredentialUnavailableError):
-        await OpenAIAdapter(api_key="sk-test").generate_response(_chatgpt_request())
-    with pytest.raises(ProviderCredentialUnavailableError):
-        await OpenAIAdapter(chatgpt=True).generate_response(_chatgpt_request(credential="api_key"))
-    assert OpenAIAdapter(api_key="sk-test", chatgpt=True).credentials == {"api_key", "chatgpt"}
+        await OpenAIAdapter().generate_response(_chatgpt_request(access_token=None))
+    with pytest.raises(ProviderNotConnectedError):
+        await OpenAIAdapter().generate_response(
+            _chatgpt_request(credential="api_key", access_token=None)
+        )
+    assert OpenAIAdapter().credentials == {"api_key", "chatgpt"}
+
+
+async def test_api_key_runs_use_the_users_own_key(fake_sdk):
+    fake_sdk.instances = []
+
+    async def create(**kwargs: Any) -> Any:
+        return SimpleNamespace(
+            model="gpt-4o",
+            choices=[SimpleNamespace(message=SimpleNamespace(content="hi"), finish_reason="stop")],
+            usage=None,
+        )
+
+    adapter = OpenAIAdapter()
+    original = adapter.user_client
+
+    def user_client(api_key: str):
+        client = original(api_key)
+        client.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+        return client
+
+    adapter.user_client = user_client  # type: ignore[method-assign]
+    request = _chatgpt_request(
+        credential="api_key", access_token="sk-user-key", model_name="gpt-4o"
+    )
+    response = await adapter.generate_response(request)
+    assert response.task_output == "hi"
+    client = fake_sdk.instances[-1]
+    assert client.options["api_key"] == "sk-user-key" and client.closed
 
 
 def test_the_users_token_never_appears_in_dumps_or_reprs():
@@ -597,40 +640,149 @@ def test_chatgpt_models_take_no_output_limit():
     ModelConfigValidator().validate({}, info)
 
 
-# ------------------------------------------------------------------- catalog and settings
+# ------------------------------------------------------- connecting OpenAI (Models page)
 
 MODELS = "/api/v1/models"
+PROVIDERS = "/api/v1/providers"
 
 
-async def _use_chatgpt(client: AsyncClient, headers) -> None:
-    resp = await client.patch("/api/v1/users/me", json={"openai_auth": "chatgpt"}, headers=headers)
-    assert resp.status_code == 200 and resp.json()["openai_auth"] == "chatgpt"
+class _FakeOpenAI:
+    """Stands in for the OpenAI adapter when checking keys and listing models."""
+
+    credentials = frozenset({"api_key", "chatgpt"})
+
+    def __init__(self, models: list[dict[str, Any]] | None = None) -> None:
+        self.models = models if models is not None else [{"id": "gpt-5"}, {"id": "whisper-1"}]
+        self.listed_with: list[str] = []
+        self.bad_keys: set[str] = set()
+
+    async def list_models(self, api_key: str) -> list[dict[str, Any]]:
+        self.listed_with.append(api_key)
+        if api_key in self.bad_keys:
+            raise ProviderAuthenticationError("openai")
+        return self.models
+
+    async def close(self) -> None:
+        return None
 
 
-def _install_openai(client: AsyncClient, oauth_client: ChatGPTOAuthClient) -> None:
+def _install_openai(client: AsyncClient, oauth_client: ChatGPTOAuthClient, adapter=None):
     state = client._transport.app.state  # type: ignore[attr-defined]
     registry = ProviderRegistry()
-    registry.providers["openai"] = OpenAIAdapter(chatgpt=True)
+    registry.providers["openai"] = adapter or OpenAIAdapter()
     state.provider_registry = registry
     state.chatgpt_oauth = oauth_client
+    return registry
 
 
-async def test_chatgpt_sync_adds_plan_models_shown_only_with_chatgpt(
-    client, alice, session_factory, oauth_client, cipher, monkeypatch
-):
-    monkeypatch.setattr("app.api.deps.get_token_cipher", lambda: cipher)
-    _install_openai(client, oauth_client)
-    await _connect(session_factory, await _user_id(session_factory), cipher)
-    await _use_chatgpt(client, alice)
+@pytest.fixture
+def uninstall(client: AsyncClient):
+    yield
+    state = client._transport.app.state  # type: ignore[attr-defined]
+    for name in ("provider_registry", "chatgpt_oauth"):
+        if hasattr(state, name):
+            delattr(state, name)
 
-    resp = await client.post(f"{MODELS}/sync", json={"provider": "openai"}, headers=alice)
+
+async def _provider(client: AsyncClient, headers) -> dict[str, Any]:
+    resp = await client.get(PROVIDERS, headers=headers)
     assert resp.status_code == 200, resp.text
-    assert (resp.json()["added"], resp.json()["updated"]) == (1, 0)
-    listed = (await client.get(MODELS, headers=alice)).json()
-    openai_models = [
-        (m["model"], m["access"], m["parameters"]) for m in listed if m["provider"] == "openai"
+    providers = resp.json()
+    assert [p["name"] for p in providers] == ["openai"]  # the only provider for now
+    return providers[0]
+
+
+async def test_a_new_user_starts_not_connected(client, make_user):
+    newcomer = await make_user("new@example.com", catalog=False)
+    status = await _provider(client, newcomer)
+    assert status["state"] == "not_connected" and status["method"] is None
+    assert status["label"] == "OpenAI" and status["agents"] == []
+    assert (await client.get(MODELS, headers=newcomer)).json() == []
+
+
+async def test_connecting_with_an_api_key_checks_it_and_retrieves_models(
+    client, make_user, oauth_client, uninstall
+):
+    newcomer = await make_user("new@example.com", catalog=False)
+    adapter = _FakeOpenAI()
+    _install_openai(client, oauth_client, adapter)
+    adapter.bad_keys.add("sk-wrong-key-1")
+
+    bad = await client.put(
+        f"{PROVIDERS}/openai/api-key", json={"api_key": "sk-wrong-key-1"}, headers=newcomer
+    )
+    assert bad.status_code == 422 and "rejected this API key" in bad.text
+    assert (await _provider(client, newcomer))["state"] == "not_connected"
+
+    resp = await client.put(
+        f"{PROVIDERS}/openai/api-key", json={"api_key": " sk-good-key-9876 "}, headers=newcomer
+    )
+    assert resp.status_code == 200, resp.text
+    status = resp.json()
+    assert (status["state"], status["method"]) == ("connected", "api_key")
+    assert status["key_hint"] == "9876"
+    assert "sk-good-key-9876" not in resp.text
+    assert adapter.listed_with[-1] == "sk-good-key-9876"  # the sync used the user's own key
+    models = (await client.get(MODELS, headers=newcomer)).json()
+    assert [(m["model"], m["access"], m["provider_configured"]) for m in models] == [
+        ("gpt-5", "api", True)  # whisper-1 is not a chat model
     ]
-    assert openai_models == [("gpt-6.1-sol", "chatgpt", {})]  # gpt-4o (an API model) is hidden
+
+
+async def test_a_saved_key_is_stored_encrypted_and_used_for_runs(client, alice, session_factory):
+    from app.core.token_crypto import get_token_cipher
+    from app.engine.exceptions import ProviderNotConnectedError as NotConnected
+    from app.services.provider_connection import ProviderConnectionService
+    from tests.conftest import TEST_API_KEY
+
+    user_id = await _user_id(session_factory)
+    async with session_factory() as session:
+        stored = (
+            await session.execute(text("SELECT api_key FROM provider_credentials"))
+        ).scalar_one()
+        assert TEST_API_KEY not in stored
+        service = ProviderConnectionService(session, registry=None, cipher=get_token_cipher())
+        assert await service.api_key(user_id) == TEST_API_KEY
+        with pytest.raises(NotConnected):
+            await service.api_key(user_id + 999)
+
+
+async def test_sign_in_needs_the_listener(client, alice):
+    resp = await client.post(f"{PROVIDERS}/openai/sign-in", headers=alice)
+    assert resp.status_code == 503
+
+
+async def test_only_openai_can_be_connected(client, alice):
+    resp = await client.put(
+        f"{PROVIDERS}/anthropic/api-key", json={"api_key": "sk-ant-12345678"}, headers=alice
+    )
+    assert resp.status_code == 422
+
+
+async def test_a_finished_sign_in_replaces_the_key_and_retrieves_plan_models(
+    client, alice, session_factory, oauth_client, cipher, uninstall
+):
+    from app.services.provider_connection import after_chatgpt_sign_in
+
+    registry = _install_openai(client, oauth_client)
+    user_id = await _user_id(session_factory)
+    await _connect(session_factory, user_id, cipher)
+    await after_chatgpt_sign_in(
+        session_factory, user_id, registry=registry, oauth=oauth_client, cipher=cipher
+    )
+
+    status = await _provider(client, alice)
+    assert (status["state"], status["method"]) == ("connected", "chatgpt")
+    assert status["account_email"] == "qa@example.com" and status["key_hint"] is None
+    async with session_factory() as session:
+        keys = (await session.execute(text("SELECT count(*) FROM provider_credentials"))).scalar()
+    assert keys == 0  # the saved API key was replaced
+
+    listed = (await client.get(MODELS, headers=alice)).json()
+    assert [(m["model"], m["access"], m["parameters"]) for m in listed] == [
+        ("gpt-6.1-sol", "chatgpt", {}),
+        ("gpt-hidden", "chatgpt", {}),  # gpt-4o (an API model) is not listed
+    ]
 
     # Agents can use plan models, but not an output limit, and not hidden API models.
     ok = await client.post(
@@ -655,59 +807,64 @@ async def test_chatgpt_sync_adds_plan_models_shown_only_with_chatgpt(
     )
     assert api_model.status_code == 422
 
-    # Hand-added OpenAI models are for the API key only.
-    manual = await client.post(MODELS, json={"provider": "openai", "model": "x"}, headers=alice)
-    assert manual.status_code == 422 and "Sync" in manual.text
+    # The status lists the agents a disconnect would stop.
+    agents = (await _provider(client, alice))["agents"]
+    assert [(a["name"], a["model"]) for a in agents] == [("a", "gpt-6.1-sol")]
 
-    # Back on the API key, the API models return and the plan model is hidden.
-    await client.patch("/api/v1/users/me", json={"openai_auth": "api_key"}, headers=alice)
-    names = [
-        m["model"]
-        for m in (await client.get(MODELS, headers=alice)).json()
-        if m["provider"] == "openai"
-    ]
-    assert names == ["gpt-4o"]
+    # Refresh models works through the sign-in too.
+    resp = await client.post(f"{PROVIDERS}/openai/sync", headers=alice)
+    assert resp.status_code == 200 and (resp.json()["added"], resp.json()["updated"]) == (0, 2)
 
 
-async def test_chatgpt_sync_without_a_sign_in_asks_for_one(
-    client, alice, oauth_client, cipher, monkeypatch
+async def test_an_expired_sign_in_shows_as_expired(client, alice, session_factory, cipher):
+    from app.services.provider_connection import ProviderConnectionService
+
+    user_id = await _user_id(session_factory)
+    await _connect(session_factory, user_id, cipher, access_token=None, refresh_token=None)
+    async with session_factory() as session:
+        await ProviderConnectionService(session, registry=None, cipher=cipher).use_chatgpt(user_id)
+    status = await _provider(client, alice)
+    assert (status["state"], status["method"]) == ("expired", "chatgpt")
+    resp = await client.post(f"{PROVIDERS}/openai/sync", headers=alice)
+    assert resp.status_code in (422, 503)
+
+
+async def test_switching_to_a_key_removes_the_sign_in(
+    client, alice, session_factory, oauth_client, cipher, uninstall
 ):
-    monkeypatch.setattr("app.api.deps.get_token_cipher", lambda: cipher)
-    _install_openai(client, oauth_client)
-    await _use_chatgpt(client, alice)
-    resp = await client.post(f"{MODELS}/sync", json={"provider": "openai"}, headers=alice)
-    assert resp.status_code == 422
-    assert resp.json()["error"]["code"] == "chatgpt_sign_in_required"
+    from app.services.provider_connection import ProviderConnectionService
+
+    _install_openai(client, oauth_client, _FakeOpenAI())
+    user_id = await _user_id(session_factory)
+    await _connect(session_factory, user_id, cipher)
+    async with session_factory() as session:
+        await ProviderConnectionService(session, registry=None, cipher=cipher).use_chatgpt(user_id)
+
+    resp = await client.put(
+        f"{PROVIDERS}/openai/api-key", json={"api_key": "sk-new-key-5555"}, headers=alice
+    )
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["method"], resp.json()["key_hint"]) == ("api_key", "5555")
+    async with session_factory() as session:
+        query = text("SELECT count(*) FROM chatgpt_connections")
+        signed_in = (await session.execute(query)).scalar()
+    assert signed_in == 0
 
 
-async def test_status_and_disconnect(client, alice, session_factory, cipher, monkeypatch):
-    monkeypatch.setattr("app.api.deps.get_token_cipher", lambda: cipher)
-    status = (await client.get("/api/v1/chatgpt", headers=alice)).json()
-    assert status == {
-        "available": True,
-        "connected": False,
-        "needs_sign_in": False,
-        "account_email": None,
-        "sign_in": {"state": "idle", "message": None},
-    }
+async def test_disconnect_deletes_the_key_and_sign_in(client, alice, session_factory, cipher):
     await _connect(session_factory, await _user_id(session_factory), cipher)
-    status = (await client.get("/api/v1/chatgpt", headers=alice)).json()
-    assert status["connected"] and status["account_email"] == "qa@example.com"
-    assert "token" not in json.dumps(status).replace("needs_sign_in", "")
-
-    assert (await client.delete("/api/v1/chatgpt", headers=alice)).status_code == 204
-    assert not (await client.get("/api/v1/chatgpt", headers=alice)).json()["connected"]
-
-
-async def test_providers_are_a_fixed_list(client, alice):
-    resp = await client.post(MODELS, json={"provider": "acme", "model": "x"}, headers=alice)
-    assert resp.status_code == 422
-    providers = [p["name"] for p in (await client.get(f"{MODELS}/providers", headers=alice)).json()]
-    assert providers == ["anthropic", "openai"]
+    assert (await client.delete(f"{PROVIDERS}/openai/connection", headers=alice)).status_code == 204
+    assert (await _provider(client, alice))["state"] == "not_connected"
+    assert (await client.get(MODELS, headers=alice)).json() == []
+    async with session_factory() as session:
+        for table in ("provider_credentials", "chatgpt_connections"):
+            count = (await session.execute(text(f"SELECT count(*) FROM {table}"))).scalar()
+            assert count == 0, table
+    resp = await client.post(f"{PROVIDERS}/openai/sync", headers=alice)
+    assert resp.status_code in (422, 503)
 
 
-async def test_openai_auth_is_validated(client, alice):
+async def test_openai_auth_is_read_only(client, alice):
     assert (await client.get("/api/v1/users/me", headers=alice)).json()["openai_auth"] == "api_key"
-    for bad in ("console", None, "oauth"):
-        resp = await client.patch("/api/v1/users/me", json={"openai_auth": bad}, headers=alice)
-        assert resp.status_code == 422, bad
+    resp = await client.patch("/api/v1/users/me", json={"openai_auth": "chatgpt"}, headers=alice)
+    assert resp.status_code == 422

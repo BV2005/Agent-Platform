@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,6 +26,7 @@ from app.integrations.chatgpt_oauth import ChatGPTOAuthClient
 from app.repositories.modelcatalog import ModelCatalogRepository
 from app.services.chatgpt_signin import ChatGPTSignInManager
 from app.services.execution import ExecutionOutcome, ExecutionService, ModelCatalogCache
+from app.services.provider_connection import after_chatgpt_sign_in
 from app.workers.execution import ExecutionWorkers
 
 logger = logging.getLogger("app")
@@ -41,6 +43,10 @@ TAGS_METADATA = [
     {
         "name": "Executions",
         "description": "Run a task's agent on a prompt and read the stored result or error.",
+    },
+    {
+        "name": "Providers",
+        "description": "Connect a provider with your own API key or ChatGPT sign-in.",
     },
     {"name": "Health", "description": "Liveness and readiness probes."},
 ]
@@ -66,6 +72,13 @@ def create_app() -> FastAPI:
             oauth_client=chatgpt_oauth,
             cipher=get_token_cipher(),
             port=settings.chatgpt_callback_port,
+            on_signed_in=partial(
+                after_chatgpt_sign_in,
+                get_session_factory(),
+                registry=registry,
+                oauth=chatgpt_oauth,
+                cipher=get_token_cipher(),
+            ),
         )
         app.state.chatgpt_signin = chatgpt_signin
         instance_lock = InstanceLock(

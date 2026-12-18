@@ -5,17 +5,15 @@ import type {
   AgentRead,
   AgentUpdate,
   ChangePasswordRequest,
-  ChatGPTStatus,
   ExecutionCreate,
   ExecutionListParams,
   ExecutionPage,
   ExecutionRead,
   HealthResponse,
   LoginRequest,
-  ModelCreate,
   ModelRead,
   ModelUpdate,
-  ProviderRead,
+  ProviderStatus,
   SyncResult,
   Page,
   PageParams,
@@ -78,15 +76,15 @@ export const executionsApi = {
 
 export const modelsApi = {
   list: (signal?: AbortSignal) => api.get<ModelRead[]>("/models", { signal }),
-  providers: (signal?: AbortSignal) => api.get<ProviderRead[]>("/models/providers", { signal }),
-  create: (body: ModelCreate) => api.post<ModelRead>("/models", body),
   update: (id: number, body: ModelUpdate) => api.patch<ModelRead>(`/models/${id}`, body),
   remove: (id: number) => api.delete<void>(`/models/${id}`),
-  sync: (provider: string) => api.post<SyncResult>("/models/sync", { provider }),
 };
 
-export const chatgptApi = {
-  status: (signal?: AbortSignal) => api.get<ChatGPTStatus>("/chatgpt", { signal }),
-  signIn: () => api.post<{ authorize_url: string }>("/chatgpt/sign-in", {}),
-  disconnect: () => api.delete<void>("/chatgpt"),
+export const providersApi = {
+  list: (signal?: AbortSignal) => api.get<ProviderStatus[]>("/providers", { signal }),
+  saveApiKey: (provider: string, apiKey: string) =>
+    api.put<ProviderStatus>(`/providers/${provider}/api-key`, { api_key: apiKey }),
+  signIn: (provider: string) => api.post<{ authorize_url: string }>(`/providers/${provider}/sign-in`, {}),
+  sync: (provider: string) => api.post<SyncResult>(`/providers/${provider}/sync`, {}),
+  disconnect: (provider: string) => api.delete<void>(`/providers/${provider}/connection`),
 };

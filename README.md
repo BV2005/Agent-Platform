@@ -20,34 +20,42 @@ docker compose up --build        # Postgres + API; migrations run on boot
 * Tests: `docker compose run --rm api pytest`  (or `make test`)
 
 The compose file ships a development-only `SECRET_KEY`; set your own with `SECRET_KEY=... docker compose up`.
-Set `OPENAI_API_KEY` and/or `ANTHROPIC_API_KEY` to enable those providers; without a key, executions
-for that provider fail with `provider_unavailable`. The supported providers are `anthropic` and
-`openai`; there are no built-in models: each user adds their own on the Models page (by sync or by hand).
-
-### Sign in with ChatGPT (OpenAI models on your own ChatGPT plan)
-
-Each user can choose, in Settings, to run OpenAI models on their own ChatGPT plan instead of the
-server's API key. To turn it on, set `TOKEN_ENCRYPTION_KEY` (a Fernet key; tokens are stored
-encrypted with it):
+Set `TOKEN_ENCRYPTION_KEY` (a Fernet key) to let users connect OpenAI; each user's own API key or
+ChatGPT tokens are stored encrypted with it. There is no server-wide OpenAI key.
 
 ```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Then, in Settings → OpenAI credentials, pick **ChatGPT sign-in** and **Continue with ChatGPT**.
-OpenAI sends the browser back to a temporary listener on `http://127.0.0.1:1455/auth/callback`
-(`CHATGPT_CALLBACK_PORT`), open only while a sign-in is in progress, so the browser and the server
-must be on the same computer, and nothing else (such as the Codex CLI's own sign-in) may be using
-that port at the time. Sync OpenAI on the Models page to add the models your plan offers. These
-models take no parameters (OpenAI rejects them on plan usage). OpenAI allows plan usage for
-open-source and locally run apps; a hosted service needs OpenAI's approval.
+### Connecting OpenAI (Models page)
+
+There are no built-in models. On the Models page each user picks a provider (OpenAI is the only
+one offered for now) and connects it one of two ways:
+
+* **Use API key** - they paste their own OpenAI API key. The server checks it by listing models,
+  stores it encrypted and shows only its last 4 characters. Runs are billed to their API account.
+* **Continue with ChatGPT** - OpenAI's sign-in page opens in a new tab and they sign in to their
+  ChatGPT account. OpenAI sends the browser back to a temporary listener on
+  `http://127.0.0.1:1455/auth/callback` (`CHATGPT_CALLBACK_PORT`), open only while a sign-in is in
+  progress, so the browser and the server must be on the same computer, and nothing else (such as
+  the Codex CLI's own sign-in) may be using that port at the time. Runs count against their ChatGPT
+  plan; these models take no parameters (OpenAI rejects them on plan usage). OpenAI allows plan
+  usage for open-source and locally run apps; a hosted service needs OpenAI's approval.
+
+Either way, the models the connection can use are retrieved and listed (no models are added by
+hand), and **Refresh models** retrieves them again. Connecting the other way replaces the current
+connection. Disconnecting deletes the saved key or tokens and hides those models; when agents use
+them, a warning page lists those agents first, with **Disconnect** and **Reconnect**.
+
+Anthropic support stays in the code (set `ANTHROPIC_API_KEY` to register it) but is not offered on
+the Models page.
 
 ## Local setup (without Docker)
 
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
-cp .env.example .env             # set SECRET_KEY, DATABASE_URL and provider API keys
+cp .env.example .env             # set SECRET_KEY, DATABASE_URL and TOKEN_ENCRYPTION_KEY
 alembic upgrade head
 uvicorn app.main:app --reload
 pytest                           # needs PostgreSQL; creates the test database automatically
@@ -290,7 +298,7 @@ curl $B/tasks/$TASK/executions -H "authorization: Bearer $TOKEN"
 ## Design decisions worth knowing
 
 * **Ownership:** another user's resource returns `404`, indistinguishable from a missing one. The user comes only from the verified JWT; bodies containing `user_id` are rejected (`422`).
-* **Model catalog & config validation:** each user has their own `model_catalog`, filled by sync from a provider or by hand (no models are built in). Creating or updating an agent validates `(provider, model)` and `config` parameters against the catalog (`422` with code `unprocessable` on unknown models or unsupported parameters). `PATCH /agents/{id}` merges `config` fields into the existing configuration. The harness loads the catalog at startup, and each run refreshes its model's entry from the database, so catalog changes apply without a restart.
+* **Model catalog & config validation:** each user has their own `model_catalog`, filled with the models their provider connection retrieves (`/providers`; no models are built in or added by hand). Creating or updating an agent validates `(provider, model)` and `config` parameters against the catalog (`422` with code `unprocessable` on unknown models or unsupported parameters). `PATCH /agents/{id}` merges `config` fields into the existing configuration. The harness loads the catalog at startup, and each run refreshes its model's entry from the database, so catalog changes apply without a restart.
 * **Execution engine:** the lifespan builds `ProviderRegistry` (one adapter per configured API key) -> `DefaultHarness` -> `ExecutionEngine` and stores the engine on `app.state.execution_engine`. Provider SDK errors are translated into typed engine errors; transient ones are retried by the SDKs (`PROVIDER_MAX_RETRIES`).
 * **Agent status/output:** `GET /agents/{id}/status` and `/output` describe the agent, not a run, and report `unavailable`; per-run status and output live on executions.
 * **Logout:** the token's `jti` goes on a deny-list (`revoked_tokens`). **Password change** bumps `users.token_version`, invalidating all earlier tokens - log in again afterwards.
@@ -316,8 +324,8 @@ duplicate active executions are first failed with code `superseded`)
 
 See `.env.example`. Notable: `SECRET_KEY` (required, >= 32 chars; placeholder values are rejected when
 `ENVIRONMENT=production`), `DATABASE_URL` (`postgresql+asyncpg://...`), `ACCESS_TOKEN_EXPIRE_MINUTES`,
-`CORS_ORIGINS` (comma-separated or JSON list; empty disables CORS), `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-`TOKEN_ENCRYPTION_KEY` (turns on Sign in with ChatGPT), `CHATGPT_CALLBACK_PORT` (default 1455),
+`CORS_ORIGINS` (comma-separated or JSON list; empty disables CORS), `ANTHROPIC_API_KEY`,
+`TOKEN_ENCRYPTION_KEY` (required to connect OpenAI: encrypts each user's API key and ChatGPT tokens), `CHATGPT_CALLBACK_PORT` (default 1455),
 `PROVIDER_MAX_RETRIES` (SDK retries for transient failures, default 2), `PROVIDER_TIMEOUT_SECONDS`
 (default 600), `MAX_ACTIVE_EXECUTIONS_PER_USER` (default 5), `PASSWORD_HASH_WORKERS` /
 `PASSWORD_HASH_MAX_WAITING` (password hashing runs on its own small thread pool; beyond it, login

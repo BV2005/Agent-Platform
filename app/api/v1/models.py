@@ -4,14 +4,7 @@ from fastapi import APIRouter, Response, status
 
 from app.api.deps import CurrentUser, ModelCatalogServiceDep
 from app.api.responses import CONFLICT, NOT_FOUND, UNAUTHORIZED, VALIDATION
-from app.schemas.model import (
-    ModelCreate,
-    ModelRead,
-    ModelUpdate,
-    ProviderRead,
-    SyncRequest,
-    SyncResult,
-)
+from app.schemas.model import ModelRead, ModelUpdate
 
 router = APIRouter(prefix="/models", tags=["Models"], responses=UNAUTHORIZED)
 
@@ -21,51 +14,12 @@ router = APIRouter(prefix="/models", tags=["Models"], responses=UNAUTHORIZED)
     response_model=list[ModelRead],
     summary="List your models",
     description=(
-        "Your model catalog: each model's limits, discovered capabilities and the parameter "
-        "rules agents are validated against, and whether its provider is configured here."
+        "The models your provider connection retrieved (see /providers): their limits and the "
+        "parameter rules agents are validated against. Empty until you connect a provider."
     ),
 )
 async def list_models(user: CurrentUser, service: ModelCatalogServiceDep) -> list[ModelRead]:
     return await service.list_models(user)
-
-
-@router.post(
-    "",
-    response_model=ModelRead,
-    status_code=status.HTTP_201_CREATED,
-    summary="Add a model to your catalog",
-    responses={**CONFLICT, **VALIDATION},
-)
-async def create_model(
-    payload: ModelCreate, user: CurrentUser, service: ModelCatalogServiceDep
-) -> ModelRead:
-    return await service.create(user, payload)
-
-
-@router.post(
-    "/sync",
-    response_model=SyncResult,
-    summary="Add or refresh models from a provider",
-    description=(
-        "Lists the provider's models with this server's credentials (for Anthropic, the one "
-        "you chose) and adds them to your catalog. Models already there get fresh limits and "
-        "capabilities; their parameter rules are kept. OpenAI sync adds chat models only."
-    ),
-    responses={**CONFLICT, **VALIDATION},
-)
-async def sync_models(
-    payload: SyncRequest, user: CurrentUser, service: ModelCatalogServiceDep
-) -> SyncResult:
-    return await service.sync(user, payload.provider)
-
-
-@router.get(
-    "/providers",
-    response_model=list[ProviderRead],
-    summary="Which providers and credentials this server has",
-)
-async def list_providers(_: CurrentUser, service: ModelCatalogServiceDep) -> list[ProviderRead]:
-    return service.list_providers()
 
 
 @router.patch(

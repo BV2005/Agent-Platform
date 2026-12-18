@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from app.engine.model_config import BUILTIN_PARAMETERS
-from app.schemas.providers import CatalogAccess, Credential, ParameterRule
+from app.schemas.providers import CatalogAccess, ParameterRule
 
 MAX_RULES_PER_MODEL = 50
 # The providers this server can run. Models of any other provider are refused.
@@ -60,21 +60,6 @@ def _check_rules(rules: dict[str, ParameterRule] | None) -> dict[str, ParameterR
     return rules
 
 
-class ModelCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    provider: Provider
-    model: ModelId
-    display_name: DisplayName | None = None
-    context_window: TokenCount | None = None
-    max_output_tokens: TokenCount | None = None
-    supports_tools: bool | None = None
-    supports_vision: bool | None = None
-    parameters: dict[ParameterName, ParameterRule] = Field(default_factory=dict)
-
-    _rules = field_validator("parameters")(_check_rules)
-
-
 class ModelUpdate(BaseModel):
     """Editable fields. Provider and model id are fixed: agents refer to models by them."""
 
@@ -116,7 +101,7 @@ class ModelRead(BaseModel):
     updated_at: datetime
     agents_using: int = Field(description="How many of your agents use this model.")
     provider_configured: bool = Field(
-        description="Whether this server has credentials for the provider, so runs can execute."
+        description="Whether you have a working connection to the provider, so runs can execute."
     )
 
     @field_serializer("parameters")
@@ -124,26 +109,8 @@ class ModelRead(BaseModel):
         return {name: rule.model_dump(exclude_none=True) for name, rule in rules.items()}
 
 
-class SyncRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    provider: Provider
-
-
 class SyncResult(BaseModel):
     provider: str
     added: int
     updated: int
     models: list[ModelRead]
-
-
-class ProviderRead(BaseModel):
-    name: str
-    configured: bool
-    credentials: list[Credential] = Field(
-        default_factory=list,
-        description=(
-            "Which credentials this server offers: api_key and console for Anthropic, "
-            "api_key and chatgpt for OpenAI."
-        ),
-    )

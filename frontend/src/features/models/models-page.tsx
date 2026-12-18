@@ -1,6 +1,6 @@
-import { Boxes, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Boxes, ChevronRight, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { PageBody, PageHeading, TopBar } from "@/components/layout/app-shell";
@@ -11,21 +11,33 @@ import { EmptyState, errorMessage, ErrorState, TableSkeleton } from "@/component
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import { describeRule, useDeleteModel, useModels, useProviders, useSyncModels } from "@/features/models/api";
+import { describeRule, useDeleteModel, useModels } from "@/features/models/api";
 import { ModelEditorDialog } from "@/features/models/model-editor-dialog";
+import { connectionSummary, hasSeenChatGPTNotice, useProviders } from "@/features/providers/api";
+import { ConnectDialog, type ConnectStep } from "@/features/providers/connect-dialog";
+import { ChatGPTFirstUseDialog } from "@/features/providers/first-use-dialog";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/utils/cn";
 import { formatCompactTokens } from "@/lib/utils/format";
-import type { Credential, ModelRead, ProviderRead } from "@/types/api";
-
-const CREDENTIAL_LABEL: Record<Credential, string> = { api_key: "API key", console: "Console sign-in", chatgpt: "ChatGPT sign-in" };
+import type { ModelRead, ProviderStatus } from "@/types/api";
 
 export function ModelsPage() {
   const models = useModels();
   const providers = useProviders();
-  const [editing, setEditing] = useState<ModelRead | "new" | null>(null);
+  const { user } = useAuth();
+  const [editing, setEditing] = useState<ModelRead | null>(null);
   const [deleting, setDeleting] = useState<ModelRead | null>(null);
   const remove = useDeleteModel();
+  // ?connect=openai opens that provider's dialog; &step=choose starts on the method choice.
+  const [params, setParams] = useSearchParams();
+  const connecting = providers.data?.find((p) => p.name === params.get("connect"));
+  const step = (params.get("step") === "choose" ? "choose" : "auto") satisfies ConnectStep;
+  const openConnect = (name: string | null) => setParams(name ? { connect: name } : {}, { replace: true });
+  // The one-time ChatGPT plan notice, the first time this user is connected that way here.
+  const [noticeClosed, setNoticeClosed] = useState(false);
+  const onPlan = providers.data?.some((p) => p.method === "chatgpt" && p.state === "connected") ?? false;
+  const notice = !!user && onPlan && !noticeClosed && !hasSeenChatGPTNotice(user.id);
+  const anyConnected = providers.data?.some((p) => p.state !== "not_connected") ?? false;
 
   const confirmDelete = async () => {
     if (!deleting) return;
@@ -40,25 +52,29 @@ export function ModelsPage() {
 
   return (
     <>
-      <TopBar
-        crumbs={[{ label: "Models" }]}
-        actions={
-          <Button variant="primary" size="sm" onClick={() => setEditing("new")}>
-            <Plus /> Add model
-          </Button>
-        }
-      />
+      <TopBar crumbs={[{ label: "Models" }]} />
       <PageBody>
         <PageHeading
           title="Models"
-          description="Your model catalog. Agents can use these models, and only with the parameters each one allows."
+          description="Connect a provider to retrieve the models your account can use. Agents can use them with only the parameters each one allows."
         />
 
-        <div className="mb-6 grid gap-3 sm:grid-cols-2">
-          {providers.isPending
-            ? [0, 1].map((i) => <Skeleton key={i} className="h-[92px] rounded-md" />)
-            : (providers.data ?? []).map((p) => <ProviderCard key={p.name} provider={p} count={models.data?.filter((m) => m.provider === p.name).length ?? 0} />)}
-        </div>
+        <section aria-labelledby="providers-heading" className="mb-6 space-y-2">
+          <h2 id="providers-heading" className="text-[13.5px] font-medium">Providers</h2>
+          {providers.isPending ? (
+            <Skeleton className="h-[68px] rounded-md" />
+          ) : providers.isError ? (
+            <ErrorState error={providers.error} onRetry={() => void providers.refetch()} />
+          ) : (
+            <ul className="space-y-2">
+              {providers.data.map((p) => (
+                <li key={p.name}>
+                  <ProviderRow provider={p} count={models.data?.filter((m) => m.provider === p.name).length ?? 0} onOpen={() => openConnect(p.name)} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         <Panel>
           {models.isPending ? (
@@ -68,12 +84,16 @@ export function ModelsPage() {
           ) : models.data.length === 0 ? (
             <EmptyState
               icon={Boxes}
-              title="No models yet"
-              description="Sync from a provider above to add the models your account can use, or add one by hand."
+              title={anyConnected ? "No models retrieved" : "No provider connected"}
+              description={
+                anyConnected
+                  ? "Your connection listed no chat models. Open the provider above and refresh its models."
+                  : "Connect OpenAI above with your API key or ChatGPT account, and its models appear here."
+              }
               action={
-                <Button onClick={() => setEditing("new")}>
-                  <Plus /> Add model
-                </Button>
+                anyConnected ? undefined : (
+                  <Button variant="primary" onClick={() => openConnect("openai")}>Connect OpenAI</Button>
+                )
               }
             />
           ) : (
@@ -96,7 +116,7 @@ export function ModelsPage() {
                     </Td>
                     <Td>
                       <span className="tabular-nums">{m.provider}</span>
-                      {!m.provider_configured && <div className="text-[12px] text-st-pending">Not configured</div>}
+                      {!m.provider_configured && <div className="text-[12px] text-st-pending">Reconnect needed</div>}
                     </Td>
                     <Td mono align="right" className="max-sm:hidden">{formatCompactTokens(m.context_window)}</Td>
                     <Td mono align="right" className="max-sm:hidden">{formatCompactTokens(m.max_output_tokens)}</Td>
@@ -142,16 +162,14 @@ export function ModelsPage() {
         </Panel>
       </PageBody>
 
-      <ModelEditorDialog
-        open={editing !== null}
-        onOpenChange={(open) => !open && setEditing(null)}
-        model={editing === "new" || editing === null ? undefined : editing}
-      />
+      <ModelEditorDialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)} model={editing ?? undefined} />
+      <ConnectDialog provider={connecting} open={!!connecting} initialStep={step} onOpenChange={(open) => !open && openConnect(null)} />
+      {user && <ChatGPTFirstUseDialog userId={user.id} open={notice && !connecting} onClose={() => setNoticeClosed(true)} />}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
         title={`Delete ${deleting?.model ?? "model"}?`}
-        description="Agents can no longer be set to this model. You can add it again later by sync or by hand."
+        description="Agents can no longer be set to this model. Refresh models on the provider to get it back."
         confirmLabel="Delete model"
         pending={remove.isPending}
         onConfirm={() => void confirmDelete()}
@@ -160,61 +178,33 @@ export function ModelsPage() {
   );
 }
 
-function ProviderCard({ provider, count }: { provider: ProviderRead; count: number }) {
-  const sync = useSyncModels();
-  const { user } = useAuth();
-  const isAnthropic = provider.name === "anthropic";
-  const isOpenAI = provider.name === "openai";
-  const chosen: Credential = (isAnthropic ? user?.anthropic_auth : isOpenAI ? user?.openai_auth : undefined) ?? "api_key";
-  const hasChoice = isAnthropic || isOpenAI;
-  const chosenMissing = hasChoice && provider.configured && !provider.credentials.includes(chosen);
-
-  const run = async () => {
-    try {
-      const result = await sync.mutateAsync(provider.name);
-      toast.success(
-        result.added || result.updated
-          ? `${provider.name}: ${result.added} added, ${result.updated} updated`
-          : `${provider.name} listed no models`,
-      );
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  };
-
+function ProviderRow({ provider, count, onOpen }: { provider: ProviderStatus; count: number; onOpen: () => void }) {
+  const tone =
+    provider.state === "connected" ? "text-st-completed" : provider.state === "expired" ? "text-st-failed" : "text-fg-3";
   return (
-    <div className="flex items-start justify-between gap-3 rounded-md border border-line bg-surface px-4 py-3">
-      <div className="min-w-0 space-y-1">
-        <div className="flex items-baseline gap-2">
-          <span className="tabular-nums text-[13.5px] font-medium">{provider.name}</span>
-          <span className="tabular-nums text-[12px] text-fg-3">{count} in your catalog</span>
-        </div>
-        <div className={cn("flex items-center gap-1.5 text-[12.5px]", provider.configured && !chosenMissing ? "text-st-completed" : "text-st-pending")}>
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group flex w-full items-center justify-between gap-3 rounded-md border border-line bg-surface px-4 py-3 text-left transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
+      <span className="min-w-0 space-y-1">
+        <span className="flex items-baseline gap-2">
+          <span className="text-[13.5px] font-medium">{provider.label}</span>
+          {provider.state !== "not_connected" && (
+            <span className="tabular-nums text-[12px] text-fg-3">
+              {count} {count === 1 ? "model" : "models"}
+            </span>
+          )}
+        </span>
+        <span className={cn("flex items-center gap-1.5 text-[12.5px]", tone)}>
           <span aria-hidden className="size-1.5 rounded-full bg-current" />
-          {!provider.configured
-            ? "Not configured on this server"
-            : hasChoice
-              ? chosenMissing
-                ? `Your choice, ${CREDENTIAL_LABEL[chosen]}, isn’t set up here`
-                : `Using ${CREDENTIAL_LABEL[chosen]}`
-              : "Configured"}
-        </div>
-        {hasChoice && (
-          <p className="text-[12px] text-fg-3">
-            Change it in <Link to="/settings" className="underline underline-offset-2 hover:text-fg">Settings</Link>.
-          </p>
-        )}
-        {isOpenAI && (
-          <p className="text-[12px] text-fg-3">
-            {chosen === "chatgpt"
-              ? "Sync adds the models your ChatGPT plan offers."
-              : "Sync adds chat models by id; fill in their limits and parameters."}
-          </p>
-        )}
-      </div>
-      <Button size="sm" loading={sync.isPending} disabled={!provider.configured || chosenMissing} onClick={() => void run()}>
-        <RefreshCw /> Sync
-      </Button>
-    </div>
+          {provider.sign_in.state === "pending" ? "Waiting for ChatGPT sign-in…" : connectionSummary(provider)}
+        </span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1 text-[12.5px] text-fg-2 group-hover:text-fg">
+        {provider.state === "not_connected" ? "Connect" : provider.state === "expired" ? "Reconnect" : "Manage"}
+        <ChevronRight className="size-4" aria-hidden />
+      </span>
+    </button>
   );
 }

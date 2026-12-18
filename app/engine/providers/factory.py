@@ -23,16 +23,10 @@ class ProviderFactory:
             "max_retries": self.settings.provider_max_retries,
             "timeout": self.settings.provider_timeout_seconds,
         }
-        # OpenAI is available with an API key, with Sign in with ChatGPT (which needs a key to
-        # encrypt users' tokens), or both.
-        chatgpt = get_token_cipher() is not None
-        if (self.settings.openai_api_key or chatgpt) and "openai" not in self.registry.providers:
-            self.registry.register_provider(
-                "openai",
-                OpenAIAdapter(
-                    api_key=self.settings.openai_api_key or None, chatgpt=chatgpt, **client_options
-                ),
-            )
+        # OpenAI has no server-wide key: each user connects with their own API key or ChatGPT
+        # sign-in, both stored encrypted, so it is available only with TOKEN_ENCRYPTION_KEY.
+        if get_token_cipher() is not None and "openai" not in self.registry.providers:
+            self.registry.register_provider("openai", OpenAIAdapter(**client_options))
         if "anthropic" not in self.registry.providers:
             adapter = self._anthropic_adapter(client_options)
             if adapter is not None:

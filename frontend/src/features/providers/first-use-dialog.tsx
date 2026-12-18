@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
-import { MANAGE_USAGE_URL, markChatGPTNoticeSeen } from "@/features/chatgpt/api";
+import { MANAGE_USAGE_URL, markChatGPTNoticeSeen } from "@/features/providers/api";
 
 
 /**
@@ -24,7 +24,7 @@ export function ChatGPTFirstUseDialog({ userId, open, onClose }: { userId: numbe
         }
       >
         <ul className="list-disc space-y-1.5 pl-5 text-[13px] text-fg-2">
-          <li>Only models your plan offers are listed: sync them on the Models page.</li>
+          <li>Only models your plan offers are listed on the Models page.</li>
           <li>Your plan's limits apply. When you reach one, runs stop until it resets.</li>
           <li>
             See what you've used in{" "}

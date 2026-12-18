@@ -20,6 +20,7 @@ from app.services.auth import AuthContext, AuthService
 from app.services.chatgpt import ChatGPTService
 from app.services.execution import ExecutionService
 from app.services.model_catalog import ModelCatalogService
+from app.services.provider_connection import ProviderConnectionService
 from app.services.task import TaskService
 from app.services.user import UserService
 
@@ -79,7 +80,23 @@ async def get_model_catalog_service(
 ) -> ModelCatalogService:
     # Providers with credentials were registered once in the app lifespan.
     registry: ProviderRegistry | None = getattr(request.app.state, "provider_registry", None)
-    return ModelCatalogService(session, registry, chatgpt=_chatgpt_service(session, request))
+    return ModelCatalogService(
+        session,
+        registry,
+        connections=_connection_service(session, request),
+        chatgpt=_chatgpt_service(session, request),
+    )
+
+
+def _connection_service(session: AsyncSession, request: Request) -> ProviderConnectionService:
+    registry: ProviderRegistry | None = getattr(request.app.state, "provider_registry", None)
+    return ProviderConnectionService(session, registry=registry, cipher=get_token_cipher())
+
+
+async def get_connection_service(
+    session: SessionDep, request: Request
+) -> ProviderConnectionService:
+    return _connection_service(session, request)
 
 
 def _chatgpt_service(session: AsyncSession, request: Request) -> ChatGPTService:
@@ -95,6 +112,7 @@ async def get_chatgpt_service(session: SessionDep, request: Request) -> ChatGPTS
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 ModelCatalogServiceDep = Annotated[ModelCatalogService, Depends(get_model_catalog_service)]
 ChatGPTServiceDep = Annotated[ChatGPTService, Depends(get_chatgpt_service)]
+ConnectionServiceDep = Annotated[ProviderConnectionService, Depends(get_connection_service)]
 ExecutionServiceDep = Annotated[ExecutionService, Depends(get_execution_service)]
 UserServiceDep = Annotated[UserService, Depends(get_user_service)]
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # just before expiry does not have its token run out mid-request.
 REFRESH_MARGIN = timedelta(minutes=5)
 _EXPIRED = (
-    "Your ChatGPT sign-in has expired or was revoked. Sign in with ChatGPT again in Settings."
+    "Your ChatGPT sign-in has expired or was revoked. Reconnect OpenAI on the Models page."
 )
 
 
@@ -124,7 +124,7 @@ class ChatGPTService:
             await self._clear(connection)
             raise ChatGPTSignInRequiredError(
                 "Your ChatGPT sign-in can't be read (the server's encryption key changed). "
-                "Sign in with ChatGPT again in Settings."
+                "Reconnect OpenAI on the Models page."
             ) from None
         try:
             tokens = await self.oauth.refresh(

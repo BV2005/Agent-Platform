@@ -23,7 +23,6 @@ from openai.types.chat import ChatCompletion
 from app.core.error_handlers import register_exception_handlers
 from app.engine import exceptions as engine_errors
 from app.engine.providers.adapters.anthropic import AnthropicAdapter
-from app.engine.providers.adapters.openai import OpenAIAdapter
 from app.engine.providers.base import BaseAdapter
 from app.engine.providers.error_translation import (
     parse_retry_after,
@@ -35,6 +34,7 @@ from app.harness.default_harness import DefaultHarness
 from app.repositories.exceptions import ModelNotFoundError
 from app.schemas.execution import AgentSnapshot, ExecutionContext
 from app.schemas.providers import ModelInfo, ModelRequest, ModelResponse
+from tests.conftest import openai_adapter_with_user_key
 
 _ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 _OPENAI_URL = "https://api.openai.com/v1/chat/completions"
@@ -265,7 +265,10 @@ def test_parse_retry_after_formats():
 
 # ---------------------------------------------------------------------------- adapters
 def _request(provider: str) -> ModelRequest:
-    return ModelRequest(provider_name=provider, model_name="m", task_prompt="hi", max_tokens=10)
+    return ModelRequest(
+        provider_name=provider, model_name="m", task_prompt="hi", max_tokens=10,
+        access_token="user-key" if provider == "openai" else None,
+    )
 
 
 @pytest.mark.asyncio
@@ -284,7 +287,7 @@ async def test_anthropic_adapter_translates_sdk_errors_and_keeps_cause():
 
 @pytest.mark.asyncio
 async def test_openai_adapter_never_leaks_raw_exceptions():
-    adapter = OpenAIAdapter("test-key")
+    adapter = openai_adapter_with_user_key()
     adapter.client.chat.completions.create = AsyncMock(side_effect=RuntimeError("bug"))
 
     with pytest.raises(engine_errors.UnexpectedProviderError):
@@ -294,7 +297,7 @@ async def test_openai_adapter_never_leaks_raw_exceptions():
 
 @pytest.mark.asyncio
 async def test_openai_adapter_rejects_response_without_choices():
-    adapter = OpenAIAdapter("test-key")
+    adapter = openai_adapter_with_user_key()
     adapter.client.chat.completions.create = AsyncMock(
         return_value=SimpleNamespace(model="m", choices=[], usage=None)
     )
@@ -310,7 +313,7 @@ async def test_openai_adapter_rejects_response_without_choices():
      ("tool_calls", "tool_use"), ("function_call", "tool_use"), ("brand_new", "other")],
 )
 async def test_openai_finish_reasons_are_normalized(finish_reason, stop_reason):
-    adapter = OpenAIAdapter("test-key")
+    adapter = openai_adapter_with_user_key()
     adapter.client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
         model="m",
         choices=[
@@ -327,7 +330,7 @@ async def test_openai_finish_reasons_are_normalized(finish_reason, stop_reason):
 @pytest.mark.asyncio
 async def test_an_openai_refusal_is_reported_as_a_refusal_with_its_text():
     # OpenAI refuses with finish_reason "stop", no content and the reason in message.refusal.
-    adapter = OpenAIAdapter("test-key")
+    adapter = openai_adapter_with_user_key()
     adapter.client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
         model="m",
         choices=[

@@ -1,4 +1,4 @@
-import { MANAGE_USAGE_URL } from "@/features/chatgpt/api";
+import { MANAGE_USAGE_URL } from "@/features/providers/api";
 import { cn } from "@/lib/utils/cn";
 
 /** Shown by the message box when the agent runs on the user's ChatGPT plan (OpenAI requires it). */

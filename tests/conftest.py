@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import asyncpg
@@ -33,16 +34,19 @@ os.environ["ENVIRONMENT"] = "test"
 os.environ["SECRET_KEY"] = "test-secret-key-for-pytest-only-0123456789abcdef"
 os.environ["LOG_LEVEL"] = "WARNING"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
+# Users' own API keys and ChatGPT tokens are stored encrypted; a fixed test-only Fernet key.
+os.environ["TOKEN_ENCRYPTION_KEY"] = "dGVzdC1vbmx5LWZlcm5ldC1rZXktMDEyMzQ1Njc4OSE="
 
 from app.core.config import get_settings  # noqa: E402
 from app.db import session as session_module  # noqa: E402
 from app.db.base import Base  # noqa: E402
+from app.engine.providers.adapters.openai import OpenAIAdapter  # noqa: E402
 from app.main import create_app  # noqa: E402
 
 PASSWORD = "Sup3rSecret!"
 TABLES = (
     "users, agents, tasks, model_catalog, executions, revoked_tokens, chatgpt_connections, "
-    "app_settings"
+    "app_settings, provider_credentials"
 )
 
 
@@ -228,13 +232,47 @@ def _test_catalog() -> tuple[Any, ...]:
     )
 
 
+TEST_API_KEY = "sk-test-key-0000abcd"
+
+
 async def seed_catalog_for(
-    session_factory: async_sessionmaker[AsyncSession], user_id: int
+    session_factory: async_sessionmaker[AsyncSession], user_id: int, *, connect: bool = True
 ) -> None:
+    """Give the user the test catalog and, with ``connect``, an OpenAI connection with a
+    saved (test) API key, so their OpenAI models are listed and their runs get a key."""
+    from app.core.token_crypto import get_token_cipher
+    from app.models.provider_credential import ProviderCredential
     from app.repositories.modelcatalog import ModelCatalogRepository
 
     async with session_factory() as session:
         repository = ModelCatalogRepository(session)
         for model in _test_catalog():
             await repository.create(user_id, model, source="manual")
+        if connect:
+            session.add(
+                ProviderCredential(
+                    user_id=user_id,
+                    provider_name="openai",
+                    api_key=get_token_cipher().encrypt(TEST_API_KEY),
+                    key_hint=TEST_API_KEY[-4:],
+                )
+            )
         await session.commit()
+
+
+def openai_adapter_with_user_key() -> OpenAIAdapter:
+    """An OpenAIAdapter whose per-user client is a fake: set
+    ``adapter.client.chat.completions.create`` and send requests with an access_token."""
+    adapter = OpenAIAdapter()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=None)))
+
+    class _Session:
+        async def __aenter__(self):
+            return client
+
+        async def __aexit__(self, *exc):
+            return False
+
+    adapter.user_client = lambda api_key: _Session()  # type: ignore[method-assign]
+    adapter.client = client  # type: ignore[attr-defined]
+    return adapter

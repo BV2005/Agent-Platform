@@ -11,10 +11,9 @@ from app.engine.exceptions import (
     ChatGPTUnsupportedFieldError,
     ChatGPTUsageLimitError,
     EngineError,
-    ProviderApiKeyMissingError,
-    ProviderCredentialUnavailableError,
     ProviderError,
     ProviderInvalidRequestError,
+    ProviderNotConnectedError,
     ProviderPermissionError,
     ProviderResponseError,
     ProviderServerError,
@@ -95,42 +94,34 @@ class OpenAIAdapter(BaseAdapter):
     ChatGPT plan usage requires; output limits and sampling fields are not sent there.
     """
 
-    def __init__(
-        self,
-        api_key: str | None = None,
-        *,
-        chatgpt: bool = False,
-        max_retries: int = 2,
-        timeout: float | None = None,
-    ) -> None:
-        api_key = api_key.strip() if api_key else None
-        if not api_key and not chatgpt:
-            raise ProviderApiKeyMissingError(OPENAI)
+    def __init__(self, *, max_retries: int = 2, timeout: float | None = None) -> None:
+        # No server-wide key: every request carries its user's own API key or ChatGPT token
+        # (ModelRequest.access_token), and gets a client of its own.
         self._options: dict[str, Any] = {"max_retries": max_retries}
         if timeout is not None:
             self._options["timeout"] = timeout
-        self.client: AsyncOpenAI | None = (
-            AsyncOpenAI(api_key=api_key, **self._options) if api_key else None
-        )
-        self.chatgpt = chatgpt
+        self.chatgpt = True
 
     @property
     def credentials(self) -> frozenset[str]:
-        """The credentials this server offers: a subset of {"api_key", "chatgpt"}."""
-        offered = {"api_key"} if self.client is not None else set()
-        if self.chatgpt:
-            offered.add("chatgpt")
-        return frozenset(offered)
+        """How users can connect OpenAI here."""
+        return frozenset({"api_key", "chatgpt"})
 
-    def _api_client(self) -> AsyncOpenAI:
-        if self.client is None:
-            raise ProviderCredentialUnavailableError(OPENAI, "api_key")
-        return self.client
+    def user_client(self, api_key: str) -> AsyncOpenAI:
+        """A client for one user's own API key. The caller closes it."""
+        return AsyncOpenAI(api_key=api_key, **self._options)
 
     async def generate_response(self, request: ModelRequest) -> ModelResponse:
         if request.credential == "chatgpt":
             return await self._generate_with_chatgpt(request)
-        client = self._api_client()
+        if request.access_token is None:
+            raise ProviderNotConnectedError(OPENAI)
+        async with self.user_client(request.access_token.get_secret_value()) as client:
+            return await self._generate_with_api_key(client, request)
+
+    async def _generate_with_api_key(
+        self, client: AsyncOpenAI, request: ModelRequest
+    ) -> ModelResponse:
         messages = [{"role": "user", "content": request.task_prompt}]
         if request.system_prompt is not None:
             messages.insert(0, {"role": "system", "content": request.system_prompt})
@@ -152,8 +143,6 @@ class OpenAIAdapter(BaseAdapter):
         return self._to_model_response(response)
 
     async def _generate_with_chatgpt(self, request: ModelRequest) -> ModelResponse:
-        if not self.chatgpt:
-            raise ProviderCredentialUnavailableError(OPENAI, "chatgpt")
         if request.access_token is None:
             raise ChatGPTSignInRequiredError()
         kwargs: dict[str, Any] = {
@@ -249,15 +238,15 @@ class OpenAIAdapter(BaseAdapter):
                 OPENAI, provider_message=f"{type(exc).__name__}: {exc}"
             ) from exc
 
-    async def list_models(self, credential: str | None = None) -> list[Any]:
-        """The chat models the API key can use (GET /v1/models returns IDs, little else).
+    async def list_models(self, api_key: str) -> list[Any]:
+        """The chat models a user's own API key can use (GET /v1/models returns IDs, little
+        else). Also how a key is checked before it is saved: a bad key raises.
 
-        ChatGPT-plan models are listed per user with their own token
-        (``ChatGPTOAuthClient.list_models``), not here.
+        ChatGPT-plan models are listed with the user's token (``ChatGPTOAuthClient``).
         """
-        client = self._api_client()
         try:
-            models = [model async for model in client.models.list()]
+            async with self.user_client(api_key) as client:
+                models = [model async for model in client.models.list()]
         except EngineError:
             raise
         except Exception as exc:
@@ -295,5 +284,4 @@ class OpenAIAdapter(BaseAdapter):
             ) from exc
 
     async def close(self) -> None:
-        if self.client is not None:
-            await self.client.close()
+        """Nothing to close: each request's client is closed when it finishes."""

@@ -63,7 +63,7 @@ export interface UserRead {
   full_name: string | null;
   /** Which server credential runs this user's Anthropic requests. */
   anthropic_auth: AnthropicAuth;
-  /** Which credential runs this user's OpenAI requests: the server's key or their ChatGPT plan. */
+  /** How this user connected OpenAI: their own API key or their ChatGPT plan. Set on the Models page. */
   openai_auth: OpenAIAuth;
   created_at: string;
   updated_at: string;
@@ -74,7 +74,6 @@ export interface UserUpdate {
   /** `null` clears the name. */
   full_name?: string | null;
   anthropic_auth?: AnthropicAuth;
-  openai_auth?: OpenAIAuth;
 }
 
 // ---------------------------------------------------------------------- agent (schemas/agent.py)
@@ -257,9 +256,7 @@ export interface ModelRead {
   provider_configured: boolean;
 }
 
-export interface ModelCreate {
-  provider: string;
-  model: string;
+export interface ModelUpdate {
   display_name?: string | null;
   context_window?: number | null;
   max_output_tokens?: number | null;
@@ -268,8 +265,6 @@ export interface ModelCreate {
   parameters?: Record<string, ParameterRule>;
 }
 
-export type ModelUpdate = Omit<ModelCreate, "provider" | "model">;
-
 export interface SyncResult {
   provider: string;
   added: number;
@@ -277,21 +272,24 @@ export interface SyncResult {
   models: ModelRead[];
 }
 
-export interface ProviderRead {
-  name: string;
-  configured: boolean;
-  /** Which credentials this server offers (api_key/console for Anthropic, api_key/chatgpt for OpenAI). */
-  credentials: Credential[];
-}
+// ------------------------------------------------------ providers (schemas/connection.py)
+export type ConnectionMethod = "api_key" | "chatgpt";
+/** expired: signed in with ChatGPT before, but that sign-in stopped working. */
+export type ConnectionState = "not_connected" | "connected" | "expired";
 
-export interface ChatGPTStatus {
-  /** Whether this server allows Sign in with ChatGPT. */
+export interface ProviderStatus {
+  name: "openai";
+  label: string;
+  /** Whether this server can store connections (TOKEN_ENCRYPTION_KEY is set). */
   available: boolean;
-  connected: boolean;
-  /** Signed in before, but that sign-in stopped working. */
-  needs_sign_in: boolean;
+  state: ConnectionState;
+  method: ConnectionMethod | null;
+  /** Last 4 characters of the saved API key. */
+  key_hint: string | null;
   account_email: string | null;
   sign_in: { state: "idle" | "pending" | "failed"; message: string | null };
+  /** Your agents on this provider: they stop working if you disconnect. */
+  agents: Array<{ id: number; name: string; model: string }>;
 }
 
 // -------------------------------------------------------------------- health (api/v1/health.py)

@@ -259,7 +259,12 @@ class ChatGPTOAuthClient:
     # --- models -------------------------------------------------------------------------
 
     async def list_models(self, access_token: str) -> list[ChatGPTModel]:
-        """The models the signed-in account may use: GET /v1/models, ``visibility == "list"``."""
+        """The models the signed-in account may use: GET /v1/models.
+
+        With a ChatGPT token OpenAI returns them under ``models`` (``data`` is accepted too).
+        Every model is kept, including those OpenAI marks ``visibility: "hide"``: the user
+        chose to see all of them.
+        """
         try:
             response = await self._http.get(
                 MODELS_URL, headers={"Authorization": f"Bearer {access_token}"}
@@ -271,9 +276,11 @@ class ChatGPTOAuthClient:
                 f"OpenAI refused to list models (HTTP {response.status_code}).",
                 status=response.status_code,
             )
+        body = response.json()
+        entries = (body.get("models") or body.get("data") or []) if isinstance(body, dict) else []
         models: list[ChatGPTModel] = []
-        for entry in response.json().get("data", []):
-            if not isinstance(entry, dict) or entry.get("visibility") != "list":
+        for entry in entries:
+            if not isinstance(entry, dict):
                 continue
             slug = entry.get("slug") or entry.get("id")
             if isinstance(slug, str) and slug:

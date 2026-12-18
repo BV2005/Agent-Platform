@@ -13,6 +13,7 @@ import asyncio
 import html
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlsplit
 
@@ -51,8 +52,12 @@ class ChatGPTSignInManager:
         oauth_client: ChatGPTOAuthClient,
         cipher: TokenCipher | None,
         port: int,
+        on_signed_in: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
         self.session_factory = session_factory
+        # Called with the user's id once their sign-in is saved: makes it their connection
+        # and retrieves their plan's models. Its failure does not undo the sign-in.
+        self.on_signed_in = on_signed_in
         self.oauth = oauth_client
         self.cipher = cipher
         self.port = port
@@ -124,7 +129,9 @@ class ChatGPTSignInManager:
             attempt = self._attempts.pop(params.get("state", ""), None)
         try:
             if attempt is None:
-                return False, "This sign-in link is no longer valid. Start again from Settings."
+                return False, (
+                    "This sign-in link is no longer valid. Start again from the Models page."
+                )
             ok, message = await self._finish(attempt, params)
             if ok:
                 self._failures.pop(attempt.user_id, None)
@@ -177,6 +184,13 @@ class ChatGPTSignInManager:
                 attempt.user_id, client_id=client_id, tokens=tokens, claims=claims
             )
         logger.info("chatgpt sign-in completed", extra={"user_id": attempt.user_id})
+        if self.on_signed_in is not None:
+            try:
+                await self.on_signed_in(attempt.user_id)
+            except Exception:  # noqa: BLE001 - the sign-in itself succeeded
+                logger.warning(
+                    "after-sign-in step failed", extra={"user_id": attempt.user_id}, exc_info=True
+                )
         return True, "You're signed in with ChatGPT. You can close this tab."
 
     # --- listener -----------------------------------------------------------------------

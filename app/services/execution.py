@@ -49,6 +49,7 @@ from app.schemas.execution import (
 )
 from app.schemas.providers import ModelInfo, ModelResponse
 from app.services.chatgpt import ChatGPTService
+from app.services.provider_connection import ProviderConnectionService
 from app.services.task import TaskService
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,12 @@ class ExecutionService:
         self.agent_repository = AgentRepository(session)
         self.user_repository = UserRepository(session)
 
+    async def _owner_api_key(self, owner_id: int) -> str:
+        """The owner's own OpenAI API key, decrypted (there is no server-wide key)."""
+        return await ProviderConnectionService(
+            self.session, registry=None, cipher=get_token_cipher()
+        ).api_key(owner_id)
+
     def _chatgpt_oauth(self) -> ChatGPTOAuthClient:
         if self.chatgpt_oauth is None:
             raise ProviderCredentialUnavailableError("openai", "chatgpt")
@@ -230,7 +237,6 @@ class ExecutionService:
 
     async def _check_active_limit(self, user: User) -> None:
         """Refuse a new run while the user already has the maximum queued or running.
-
         The worker pool is shared by everyone; without a cap one account could queue any
         number of runs ahead of all others. The user's row is locked first (until this
         request's commit or rollback), so simultaneous requests from the same user are
@@ -247,7 +253,6 @@ class ExecutionService:
 
     async def _saved_despite_commit_error(self, execution_id: int) -> Execution | None:
         """After a commit that raised: the new execution if it was saved anyway, else None.
-
         If the database cannot be asked either, the execution is taken as not saved; if it was,
         the next startup cancels it (``recover_interrupted``).
         """
@@ -395,6 +400,10 @@ class ExecutionService:
                     self.session, oauth=self._chatgpt_oauth(), cipher=get_token_cipher()
                 ).access_token(agent.owner_id)
                 agent = agent.model_copy(update={"access_token": SecretStr(token)})
+            elif agent.provider == "openai" and agent.owner_id is not None:
+                # The owner's own API key: there is no server-wide OpenAI key.
+                api_key = await self._owner_api_key(agent.owner_id)
+                agent = agent.model_copy(update={"access_token": SecretStr(api_key)})
             # The commit also hands the connection back to the pool: none is held during the
             # model call, which can take minutes.
             await self.session.commit()

@@ -20,7 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAllAgents } from "@/features/agents/api";
 import { rememberAgent } from "@/features/chat/api";
 import { AgentPicker } from "@/features/chat/agent-picker";
-import { ChatGPTPlanNote } from "@/features/chatgpt/plan-note";
+import { ChatGPTPlanNote } from "@/features/providers/plan-note";
 import { Composer } from "@/features/chat/composer";
 import { Message, PendingMessage } from "@/features/chat/message";
 import { isActive, useCreateExecution, useTaskExecutions } from "@/features/executions/api";

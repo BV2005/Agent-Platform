@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
 import { Field, Input, Label, Select } from "@/components/ui/field";
-import { PROVIDERS, useCreateModel, useUpdateModel } from "@/features/models/api";
+import { useUpdateModel } from "@/features/models/api";
 import { ApiError } from "@/lib/api/client";
 import type { ModelRead, ParameterRule, ParameterType } from "@/types/api";
 
@@ -113,25 +113,24 @@ function toTokens(text: string, label: string): number | null | { error: string 
 interface ModelEditorDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Edit this model; without it the dialog adds a new one. */
+  /** The model to edit. Models come only from your provider connection: none are added by hand. */
   model?: ModelRead;
 }
 
 export function ModelEditorDialog({ open, onOpenChange, model }: ModelEditorDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {open && <EditorBody key={model?.id ?? "new"} model={model} onDone={() => onOpenChange(false)} />}
+      {open && model && <EditorBody key={model.id} model={model} onDone={() => onOpenChange(false)} />}
     </Dialog>
   );
 }
 
-function EditorBody({ model, onDone }: { model?: ModelRead; onDone: () => void }) {
+function EditorBody({ model, onDone }: { model: ModelRead; onDone: () => void }) {
   const formId = useId();
   const [draft, setDraft] = useState<Draft>(() => toDraft(model));
   const [error, setError] = useState<string | null>(null);
-  const create = useCreateModel();
   const update = useUpdateModel();
-  const pending = create.isPending || update.isPending;
+  const pending = update.isPending;
   const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
   const setRule = (key: number, patch: Partial<RuleRow>) =>
     setDraft((d) => ({ ...d, rules: d.rules.map((r) => (r.key === key ? { ...r, ...patch } : r)) }));
@@ -151,14 +150,8 @@ function EditorBody({ model, onDone }: { model?: ModelRead; onDone: () => void }
       parameters: parsed.rules,
     };
     try {
-      if (model) {
-        await update.mutateAsync({ id: model.id, body: shared });
-        toast.success("Model saved");
-      } else {
-        if (!draft.provider.trim() || !draft.model.trim()) return setError("Provider and model id are required.");
-        await create.mutateAsync({ provider: draft.provider.trim(), model: draft.model.trim(), ...shared });
-        toast.success("Model added");
-      }
+      await update.mutateAsync({ id: model.id, body: shared });
+      toast.success("Model saved");
       onDone();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not save the model.");
@@ -168,19 +161,15 @@ function EditorBody({ model, onDone }: { model?: ModelRead; onDone: () => void }
   return (
     <DialogContent
       className="max-w-3xl"
-      title={model ? `Edit ${model.model}` : "Add a model"}
-      description={
-        model
-          ? "Change its limits and which parameters agents may set. The provider and model id stay fixed, because agents refer to them."
-          : "Enter the model exactly as the provider names it. Agents can then use it, with only the parameters you allow below."
-      }
+      title={`Edit ${model.model}`}
+      description="Change its limits and which parameters agents may set. The provider and model id stay fixed, because agents refer to them."
       footer={
         <>
           <DialogClose asChild>
             <Button variant="ghost" disabled={pending}>Cancel</Button>
           </DialogClose>
           <Button type="submit" form={formId} variant="primary" loading={pending}>
-            {model ? "Save model" : "Add model"}
+            Save model
           </Button>
         </>
       }
@@ -194,15 +183,12 @@ function EditorBody({ model, onDone }: { model?: ModelRead; onDone: () => void }
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Provider" htmlFor="m-provider">
-            <Select id="m-provider" value={draft.provider} disabled={!!model} onChange={(e) => set({ provider: e.target.value })}>
-              {!draft.provider && <option value="">Choose a provider</option>}
-              {PROVIDERS.map((p) => (
-                <option key={p.value} value={p.value}>{p.label}</option>
-              ))}
+            <Select id="m-provider" value={draft.provider} disabled>
+              <option value={draft.provider}>{draft.provider}</option>
             </Select>
           </Field>
           <Field label="Model id" htmlFor="m-model">
-            <Input id="m-model" value={draft.model} disabled={!!model} placeholder="The provider’s model id" className="tabular-nums" onChange={(e) => set({ model: e.target.value })} />
+            <Input id="m-model" value={draft.model} disabled className="tabular-nums" />
           </Field>
           <Field label="Display name" htmlFor="m-display" hint="Optional.">
             <Input id="m-display" value={draft.displayName} placeholder="Optional" onChange={(e) => set({ displayName: e.target.value })} />

@@ -37,6 +37,7 @@ const TasksListPage = page(() => import("@/features/tasks/tasks-list-page"), "Ta
 const ExecutionsPage = page(() => import("@/features/executions/executions-page"), "ExecutionsPage");
 const ExecutionDetailPage = page(() => import("@/features/executions/execution-detail-page"), "ExecutionDetailPage");
 const ModelsPage = page(() => import("@/features/models/models-page"), "ModelsPage");
+const DisconnectProviderPage = page(() => import("@/features/providers/disconnect-page"), "DisconnectProviderPage");
 const SettingsPage = page(() => import("@/features/settings/settings-page"), "SettingsPage");
 
 function RequireAuth() {
@@ -105,6 +106,7 @@ export const router = createBrowserRouter([
           { path: "executions", element: <ExecutionsPage /> },
           { path: "executions/:executionId", element: <WithId param="executionId"><ExecutionDetailPage /></WithId> },
           { path: "models", element: <ModelsPage /> },
+          { path: "models/:provider/disconnect", element: <DisconnectProviderPage /> },
           { path: "settings", element: <SettingsPage /> },
           { path: "*", element: <NotFoundPage /> },
         ],

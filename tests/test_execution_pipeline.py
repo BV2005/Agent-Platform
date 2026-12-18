@@ -88,6 +88,16 @@ class _FakeSession:
 
 
 @pytest.fixture(autouse=True)
+def _owner_key(monkeypatch):
+    """OpenAI runs use their owner's saved API key; these fake sessions hold none."""
+
+    async def owner_api_key(self, owner_id):
+        return "sk-test-owner-key"
+
+    monkeypatch.setattr(ExecutionService, "_owner_api_key", owner_api_key)
+
+
+@pytest.fixture(autouse=True)
 def _in_memory_claim(monkeypatch):
     async def claim(self, execution_id):
         row = await self.session.get(Execution, execution_id)

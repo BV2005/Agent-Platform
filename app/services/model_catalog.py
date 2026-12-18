@@ -1,4 +1,4 @@
-"""Each user's model catalog: list, add, edit, delete, and sync from a provider."""
+"""Each user's model catalog: the models their own connection retrieved; edit, delete, sync."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from app.core.exceptions import (
     UnprocessableError,
 )
 from app.db.base import utcnow
+from app.engine.exceptions import ProviderNotConnectedError
 from app.engine.providers.adapters.openai import is_chat_model
 from app.engine.providers.registry import ProviderRegistry
 from app.integrations.chatgpt_oauth import ChatGPTOAuthError
@@ -23,20 +24,14 @@ from app.models.agent import Agent
 from app.models.modelcatalog import ModelCatalog
 from app.models.user import User
 from app.repositories.modelcatalog import ModelCatalogRepository
-from app.schemas.model import (
-    SUPPORTED_PROVIDERS,
-    ModelCreate,
-    ModelRead,
-    ModelUpdate,
-    ProviderRead,
-    SyncResult,
-)
+from app.schemas.connection import CONNECTABLE_PROVIDERS
+from app.schemas.model import ModelRead, ModelUpdate, SyncResult
 from app.schemas.providers import ModelInfo, ParameterRule, catalog_access
 from app.services.chatgpt import ChatGPTService
+from app.services.provider_connection import ProviderConnectionService
 
 # Bounds one account's catalog (a sync adds every model a provider lists).
 MAX_MODELS_PER_USER = 500
-SYNCABLE_PROVIDERS = SUPPORTED_PROVIDERS
 _EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # "enabled" thinking needs a token budget, which a single choice cannot carry.
 _THINKING_TYPES_WITHOUT_EXTRA_FIELDS = ("adaptive", "disabled", "between_tools")
@@ -103,17 +98,16 @@ class ModelCatalogService:
         session: AsyncSession,
         registry: ProviderRegistry | None,
         *,
+        connections: ProviderConnectionService,
         chatgpt: ChatGPTService | None = None,
     ) -> None:
         self.session = session
         self.catalog = ModelCatalogRepository(session)
         self.registry = registry
+        self.connections = connections
         self.chatgpt = chatgpt
 
     # --- reads --------------------------------------------------------------
-
-    def _configured(self) -> frozenset[str]:
-        return frozenset(self.registry.providers) if self.registry is not None else frozenset()
 
     async def _agent_counts(self, owner_id: int) -> dict[tuple[str, str], int]:
         statement = (
@@ -124,7 +118,9 @@ class ModelCatalogService:
         rows = (await self.session.execute(statement)).all()
         return {(provider, model): count for provider, model, count in rows}
 
-    def _read(self, entry: ModelCatalog, counts: dict[tuple[str, str], int]) -> ModelRead:
+    def _read(
+        self, entry: ModelCatalog, counts: dict[tuple[str, str], int], connected: bool
+    ) -> ModelRead:
         return ModelRead(
             id=entry.id,
             provider=entry.provider_name,
@@ -142,35 +138,33 @@ class ModelCatalogService:
             created_at=entry.created_at,
             updated_at=entry.updated_at,
             agents_using=counts.get((entry.provider_name, entry.model_name), 0),
-            provider_configured=entry.provider_name in self._configured(),
+            provider_configured=connected,
         )
 
-    async def _read_many(self, owner_id: int, entries: Sequence[ModelCatalog]) -> list[ModelRead]:
-        counts = await self._agent_counts(owner_id)
-        return [self._read(entry, counts) for entry in entries]
+    async def _read_many(
+        self, user: User, entries: Sequence[ModelCatalog]
+    ) -> list[ModelRead]:
+        counts = await self._agent_counts(user.id)
+        state, _ = await self.connections.state(user)
+        return [self._read(entry, counts, state == "connected") for entry in entries]
 
     async def list_models(self, user: User) -> list[ModelRead]:
-        """The user's models for the credentials they use now, ordered by provider then model.
+        """The models the user's current connection retrieved, ordered by provider then model.
 
-        With ChatGPT sign-in chosen for OpenAI, only the models synced through it are shown;
-        with the API key, only the API ones.
+        Only providers users can connect are shown, and only while connected (or while a
+        ChatGPT sign-in needs renewing): API-key models with an API key, plan models with
+        ChatGPT sign-in.
         """
+        state, _ = await self.connections.state(user)
+        if state == "not_connected":
+            return []
         entries = [
             entry
             for entry in await self.catalog.list_for_owner(user.id)
-            if entry.access == catalog_access(entry.provider_name, user.openai_auth)
+            if entry.provider_name in CONNECTABLE_PROVIDERS
+            and entry.access == catalog_access(entry.provider_name, user.openai_auth)
         ]
-        return await self._read_many(user.id, entries)
-
-    def list_providers(self) -> list[ProviderRead]:
-        providers: list[ProviderRead] = []
-        for name in SUPPORTED_PROVIDERS:
-            adapter = self.registry.providers.get(name) if self.registry is not None else None
-            credentials = sorted(getattr(adapter, "credentials", ()))
-            providers.append(
-                ProviderRead(name=name, configured=adapter is not None, credentials=credentials)
-            )
-        return providers
+        return await self._read_many(user, entries)
 
     # --- writes -------------------------------------------------------------
 
@@ -180,33 +174,6 @@ class ModelCatalogService:
             raise UnprocessableError(
                 f"A catalog can hold at most {MAX_MODELS_PER_USER} models; delete some first."
             )
-
-    async def create(self, user: User, data: ModelCreate) -> ModelRead:
-        if catalog_access(data.provider, user.openai_auth) == "chatgpt":
-            raise UnprocessableError(
-                "With ChatGPT sign-in, OpenAI models come from your plan: use Sync to add them."
-            )
-        await self._ensure_room(user.id)
-        info = ModelInfo(
-            provider_name=data.provider,
-            model_name=data.model,
-            display_name=data.display_name,
-            context_window=data.context_window,
-            max_output_tokens=data.max_output_tokens,
-            supports_tools=data.supports_tools,
-            supports_vision=data.supports_vision,
-            parameters=data.parameters,
-        )
-        try:
-            entry = await self.catalog.create(user.id, info, source="manual")
-            await self.session.commit()
-        except IntegrityError as exc:
-            await self.session.rollback()
-            raise ConflictError(
-                f"'{data.model}' ({data.provider}) is already in your catalog."
-            ) from exc
-        await self.session.refresh(entry)
-        return (await self._read_many(user.id, [entry]))[0]
 
     async def update(self, user: User, model_id: int, data: ModelUpdate) -> ModelRead:
         entry = await self.catalog.get_owned_for_update(user.id, model_id)
@@ -223,7 +190,7 @@ class ModelCatalogService:
         await self.catalog.update(entry, values)
         await self.session.commit()
         await self.session.refresh(entry)
-        return (await self._read_many(user.id, [entry]))[0]
+        return (await self._read_many(user, [entry]))[0]
 
     async def delete(self, user: User, model_id: int) -> None:
         """Delete a model unless one of the user's agents uses it (409).
@@ -264,26 +231,25 @@ class ModelCatalogService:
         Limits and capabilities are refreshed; parameter rules the user set are kept. New
         Anthropic models get starting rules from their capabilities.
         """
-        if provider not in SYNCABLE_PROVIDERS:
-            raise UnprocessableError(
-                f"Sync is available for {', '.join(SYNCABLE_PROVIDERS)}; add '{provider}' "
-                "models by hand."
-            )
+        if provider not in CONNECTABLE_PROVIDERS:
+            raise UnprocessableError(f"'{provider}' can't be connected here.")
         adapter = self.registry.providers.get(provider) if self.registry is not None else None
         if adapter is None:
-            raise ServiceUnavailableError(f"'{provider}' is not configured on this server.")
+            raise ServiceUnavailableError(f"'{provider}' is not available on this server.")
+        state, method = await self.connections.state(user)
+        if state == "not_connected":
+            raise ProviderNotConnectedError(provider)
         access = catalog_access(provider, user.openai_auth)
-        if access == "chatgpt":
+        if method == "chatgpt":
             infos = await self._chatgpt_models(user)
         else:
-            credential = user.anthropic_auth if provider == "anthropic" else "api_key"
-            listed = [_as_dict(model) for model in await adapter.list_models(credential)]
-            to_info = anthropic_model_info if provider == "anthropic" else openai_model_info
+            api_key = await self.connections.api_key(user.id)
+            listed = [_as_dict(model) for model in await adapter.list_models(api_key)]
             # The adapter filters too; this keeps the catalog to chat models whatever it returns.
             infos = [
-                to_info(raw)
+                openai_model_info(raw)
                 for raw in listed
-                if raw.get("id") and (provider != "openai" or is_chat_model(raw["id"]))
+                if raw.get("id") and is_chat_model(raw["id"])
             ]
 
         existing = {
@@ -316,6 +282,6 @@ class ModelCatalogService:
             provider=provider,
             added=added,
             updated=updated,
-            models=await self._read_many(user.id, entries),
+            models=await self._read_many(user, entries),
         )
 

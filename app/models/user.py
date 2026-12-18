@@ -28,8 +28,8 @@ class User(TimestampMixin, Base):
     anthropic_auth: Mapped[str] = mapped_column(
         String(16), default="api_key", server_default=text("'api_key'"), nullable=False
     )
-    # Which credential runs this user's OpenAI requests: api_key (OPENAI_API_KEY) or chatgpt
-    # (their own Sign in with ChatGPT connection, billed to their ChatGPT plan).
+    # How this user connected OpenAI on the Models page: api_key (their own key, in
+    # provider_credentials) or chatgpt (their Sign in with ChatGPT connection, on their plan).
     openai_auth: Mapped[str] = mapped_column(
         String(16), default="api_key", server_default=text("'api_key'"), nullable=False
     )
